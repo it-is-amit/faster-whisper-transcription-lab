@@ -14,6 +14,7 @@ chrome-profile/
 *.wav
 *.flac
 *.m4a
+*.srt
 
 # Audio index / model output (dobara ban sakta hai)
 *.npy

@@ -1,6 +1,7 @@
 import re, numpy as np, torch
 import torch.nn.functional as F
 from transformers import AutoProcessor
+from srtalign import ctc_forced_align, line_times
 
 MAX_CLIP_SEC = 90
 BATCH = 32      # ek saath kitni windows GPU pe (memory kam ho to ghata do)
@@ -137,3 +138,39 @@ class LyricIndex:
                 j = int(sc.argmax())
                 consider(sc[j], int(starts[j]), L)
         return best
+
+    def line_tokens(self, lines):
+        """Har line ke tokens. owner[k] = token k kis line ka hai (-1 = line/word ke beech ka space)."""
+        sep = self.rep.get("|")
+        ids, owner = [], []
+        for li, line in enumerate(lines):
+            clean = re.sub(r"[।॥,.!?;:\-\d]", " ", line)
+            toks = []
+            for wi, w in enumerate(clean.split()):
+                if wi > 0 and sep is not None:
+                    toks.append((sep, -1))
+                for c in w:
+                    if norm(c) in self.rep:
+                        toks.append((self.rep[norm(c)], li))
+            if not any(o >= 0 for _, o in toks):
+                continue
+            if ids and sep is not None:
+                ids.append(sep)
+                owner.append(-1)
+            for t, o in toks:
+                ids.append(t)
+                owner.append(o)
+        return ids, owner
+
+    def align_lines(self, lines, start, end):
+        """Har line ka (start, end) second mein, ya None. [start, end] = search ka asli match window."""
+        ids, owner = self.line_tokens(lines)
+        if not ids:
+            return None
+        a = int(np.searchsorted(self.times, start))
+        b = int(np.searchsorted(self.times, end)) + 1
+        logp = self.merged[a:b].detach().cpu().numpy().astype(np.float64)
+        spans = ctc_forced_align(logp, ids, self.blank)
+        if spans is None:
+            return None
+        return line_times(spans, owner, self.times[a:b], len(lines))
