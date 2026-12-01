@@ -88,20 +88,44 @@ def valid_range(start, end):
 
 
 # ---------------------------------------------------------------- actions
-def do_search(part, lyric, lead_in, tail):
+def parse_time(txt):
+    """'1:08:53' ya '68:53' ya '4133' -> seconds. Khaali ho to None."""
+    txt = (txt or "").strip()
+    if not txt:
+        return None
+    try:
+        sec = 0.0
+        for p in txt.split(":"):
+            sec = sec * 60 + float(p)
+        return sec
+    except ValueError:
+        return -1
+
+
+def do_search(part, lyric, lead_in, tail, near=""):
     # outputs: result, start, end, player, info, win(state), srt_box, srt_info, srt_meta(state)
     empty = (None, None, None, "", None, "", "", None)
     if not part:
         return ("❗ Pehle part chuno.",) + empty
     if not lyric or not lyric.strip():
         return ("❗ Lyric paste karo.",) + empty
-    res = get_index(part).search(lyric)
+    center = parse_time(near)
+    if center == -1:
+        return ("❗ Time aise likho: 1:08:53 ya 68:53",) + empty
+    if center is None:
+        res = get_index(part).search(lyric)
+    else:
+        res = get_index(part).search_near(lyric, center)
     if res is None:
         return ("❗ Lyric samajh nahi aaya (akshar nahi mile).",) + empty
     score, s, e = res
     start = float(round(max(s - lead_in, 0), 1))   # numpy nahi, seedha Python float
     end = float(round(e + tail, 1))
-    msg = f"{verdict(score)}  \nGaana: {fmt(s)} - {fmt(e)}   |   score {score:.2f}"
+    if center is None:
+        msg = f"{verdict(score)}  \nGaana: {fmt(s)} - {fmt(e)}   |   score {score:.2f}"
+    else:
+        msg = (f"🕒 **Tere diye time ke aas-paas ka sabse achha match, sun ke check karo**  \n"
+               f"Gaana: {fmt(s)} - {fmt(e)}   |   score {score:.2f}")
     return msg, start, end, None, "", {"s": float(s), "e": float(e)}, "", "", None
 
 
@@ -216,6 +240,8 @@ with gr.Blocks(title="Ramayan Lyric Finder", **({} if _css_in_launch else _style
         lyric = gr.Textbox(
             lines=5, label="Lyric",
             placeholder="Book se lyric yahan paste karo.\nSubtitle ki har line alag banani ho to lyric ko alag-alag line mein rakho.")
+        near = gr.Textbox(label="Approx time (optional)", placeholder="jaise 1:08:53, agar pata ho to likho",
+                          info="Time diya to sirf uske aas-paas (±2 min) dhoondhega.")
         search_btn = gr.Button("🔍  Dhundho", variant="primary", size="lg")
         result = gr.Markdown(elem_classes="banner")
 
@@ -256,7 +282,7 @@ with gr.Blocks(title="Ramayan Lyric Finder", **({} if _css_in_launch else _style
         tail = gr.Slider(0, 5, value=1, step=0.5, label="Gaane ke baad kitna extra (sec)")
 
     # ---- wiring
-    search_btn.click(do_search, [part, lyric, lead_in, tail],
+    search_btn.click(do_search, [part, lyric, lead_in, tail, near],
                      [result, start, end, player, info, win, srt_box, srt_info, srt_meta]
                      ).then(do_preview, [part, start, end], [player, info]
                             ).then(do_srt, [part, lyric, start, end, win], [srt_box, srt_info, srt_meta])

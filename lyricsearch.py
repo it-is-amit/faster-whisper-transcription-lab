@@ -139,6 +139,31 @@ class LyricIndex:
                 consider(sc[j], int(starts[j]), L)
         return best
 
+    def search_near(self, lyric, center, radius=120):
+        """Diye gaye samay (sec) ke aas-paas +-radius sec mein sabse achha match. Score kam ho tab bhi result deta hai."""
+        ids = self.tokens(lyric)
+        n = len(ids)
+        if n == 0:
+            return None
+        N = self.N
+        lens = [int(sec * 50) for sec in np.arange(2, MAX_CLIP_SEC + 0.1, 2.0)]
+        lens = [L for L in lens if L > n * 1.5 and L <= N]
+        if not lens:
+            return None
+        lo = int(np.searchsorted(self.times, center - radius))
+        hi = int(np.searchsorted(self.times, center + radius))
+        best = None
+        for L in lens:
+            starts = np.arange(lo, min(hi, N - L) + 1, 25)     # har 0.5 sec pe start
+            if len(starts) == 0:
+                continue
+            sc = self._scores(ids, starts, L)
+            j = int(sc.argmax())
+            if best is None or sc[j] > best[0]:
+                a = int(starts[j])
+                best = (float(sc[j]), self.times[a], self.times[a + L - 1])
+        return best
+
     def line_tokens(self, lines):
         """Har line ke tokens. owner[k] = token k kis line ka hai (-1 = line/word ke beech ka space)."""
         sep = self.rep.get("|")
