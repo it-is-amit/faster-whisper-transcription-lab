@@ -1,4 +1,4 @@
-import gc, re, subprocess
+import gc, os, re, shutil, subprocess, sys
 from pathlib import Path
 import gradio as gr
 from lyricsearch import LyricIndex, fmt
@@ -193,6 +193,62 @@ def do_save_all(part, lyric, start, end, name, win, srt_text, srt_meta):
     return "\n\n".join(msgs), srt_text, srt_meta
 
 
+def free_gpu():
+    _state["idx"] = None
+    _state["part"] = None
+    gc.collect()
+    try:
+        import torch
+        torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def do_add_part(file):
+    """Naya part add karo: mp3 -> audio folder + index banao (index_audio2.py chalata hai).
+    outputs: log, part dropdown"""
+    if not file:
+        yield "❗ Pehle mp3 file chuno.", gr.update()
+        return
+    src = Path(file if isinstance(file, str) else file.name)
+    name = re.sub(r'[\\/:*?"<>|]+', "_", src.stem).strip()
+    script = BASE / "index_audio2.py"
+    if not name:
+        yield "❗ File ka naam sahi nahi hai.", gr.update()
+        return
+    if not script.exists():
+        yield "❗ index_audio2.py is folder mein nahi mili (app.py ke saath rakho).", gr.update()
+        return
+    if (INDEX_DIR / (name + ".npy")).exists():
+        yield f"❗ `{name}` ka index pehle se bana hua hai. Naya part hai to file ka naam badal do.", gr.update()
+        return
+    AUDIO_DIR.mkdir(exist_ok=True)
+    dest = AUDIO_DIR / (name + src.suffix.lower())
+    shutil.copy2(src, dest)
+    free_gpu()                                   # model ke liye GPU khaali karo
+    log = [f"audio copy hua: audio\\{dest.name}", "index ban raha hai, isme kai minute lagenge. Is page ko band mat karna."]
+    yield "\n".join(log), gr.update()
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    try:
+        proc = subprocess.Popen([sys.executable, "-u", str(script), str(dest)], cwd=str(BASE), env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                encoding="utf-8", errors="replace")
+    except Exception as e:
+        yield f"❗ Index script chala nahi paya: {e}", gr.update()
+        return
+    for line in proc.stdout:
+        line = line.strip()
+        if line:
+            log.append(line)
+            yield "\n".join(log[-14:]), gr.update()
+    proc.wait()
+    if proc.returncode != 0 or not (INDEX_DIR / (name + ".npy")).exists():
+        yield "❗ Index nahi ban paya. Neeche ka error dekho:\n" + "\n".join(log[-14:]), gr.update()
+        return
+    yield (f"✅ Part `{name}` add ho gaya. Ab upar Part list mein chun sakte ho.\n" + "\n".join(log[-3:]),
+           gr.update(choices=list_parts(), value=name))
+
+
 def nudge(val, delta):
     return round((val or 0) + delta, 1)
 
@@ -200,21 +256,47 @@ def nudge(val, delta):
 # ---------------------------------------------------------------- screen
 import inspect
 
+# Hamesha light look (browser dark mode ho tab bhi): ek baar ?__theme=light ke saath reload
+FORCE_LIGHT_JS = """
+() => {
+  const u = new URL(window.location);
+  if (u.searchParams.get('__theme') !== 'light') {
+    u.searchParams.set('__theme', 'light');
+    window.location.replace(u);
+  }
+}
+"""
+
 try:
-    THEME = gr.themes.Soft(primary_hue="orange", secondary_hue="amber", neutral_hue="stone").set(
-        body_background_fill="#fff7ec", body_background_fill_dark="#1a1714")
+    THEME = gr.themes.Soft(primary_hue="blue", secondary_hue="sky", neutral_hue="slate").set(
+        body_background_fill="#f3f8ff",
+        block_background_fill="#ffffff",
+        block_border_color="#d9e6fb",
+        button_primary_background_fill="linear-gradient(90deg, #2563eb, #3b82f6)",
+        button_primary_background_fill_hover="linear-gradient(90deg, #1d4ed8, #2563eb)",
+        button_primary_text_color="#ffffff",
+        input_background_fill="#f8fbff",
+    )
 except Exception:
     THEME = None
 
 CSS = """
-.gradio-container { max-width: 780px !important; margin: 0 auto !important; }
+.gradio-container { max-width: 760px !important; margin: 0 auto !important; background: #f3f8ff !important; }
 footer { display: none !important; }
-.card { border: 1px solid var(--border-color-primary); border-radius: 14px;
-        padding: 14px 18px !important; background: var(--block-background-fill); gap: 10px !important; }
-.card h4 { margin: 0 0 2px 0 !important; }
+.hero { text-align: center; padding: 6px 0 2px 0; }
+.hero h2 { margin: 0 !important; color: #1e3a8a; font-size: 1.6em; }
+.hero p { margin: 4px 0 0 0 !important; color: #64748b; font-size: 0.95em; }
+.card { background: #ffffff !important; border: 1px solid #d9e6fb !important; border-radius: 16px !important;
+        padding: 16px 20px !important; gap: 12px !important; box-shadow: 0 2px 10px rgba(37, 99, 235, 0.07); }
+.card h4 { margin: 0 !important; color: #1e3a8a; font-size: 1.05em; }
+.step { display: inline-block; background: #2563eb; color: #fff; width: 24px; height: 24px; line-height: 24px;
+        text-align: center; border-radius: 50%; margin-right: 8px; font-size: 0.85em; }
 .nudge-row, .save-row, .search-row { align-items: flex-end !important; gap: 8px !important; }
-.hint p { margin: 0 !important; opacity: 0.7; font-size: 0.85em; }
-.banner p { margin: 0 !important; font-size: 1.05em; }
+.hint p { margin: 0 !important; color: #64748b; font-size: 0.85em; }
+.banner p { margin: 0 !important; font-size: 1.05em; color: #0f172a; }
+.banner { background: #eff6ff; border-radius: 10px; padding: 2px 10px; }
+button.primary { font-weight: 600 !important; border-radius: 10px !important; }
+.tab-nav button { font-weight: 600 !important; }
 """
 
 # Gradio ke naye version mein theme/css launch() mein jaate hain, purane mein Blocks() mein
@@ -228,58 +310,82 @@ if THEME is not None:
 
 parts = list_parts()
 
-with gr.Blocks(title="Ramayan Lyric Finder", **({} if _css_in_launch else _style)) as demo:
-    gr.Markdown("## 🎵 Ramayan Lyric Finder\nLyric daalo → gaana dhundho → clip aur SRT save karo")
+try:
+    _js_kw = {"js": FORCE_LIGHT_JS} if "js" in inspect.signature(gr.Blocks.__init__).parameters else {}
+except Exception:
+    _js_kw = {}
+
+with gr.Blocks(title="Ramayan Lyric Finder", **_js_kw,
+               **({} if _css_in_launch else _style)) as demo:
+    gr.Markdown("## 🎵 Ramayan Lyric Finder\nLyric daalo, gaana dhundho, clip aur subtitle save karo",
+                elem_classes="hero")
     win = gr.State(None)
     srt_meta = gr.State(None)
 
-    # ---- 1
-    with gr.Column(elem_classes="card"):
-        gr.Markdown("#### 1 · Lyric daalo")
-        part = gr.Dropdown(choices=parts, value=parts[0] if parts else None, label="Part")
-        lyric = gr.Textbox(
-            lines=5, label="Lyric",
-            placeholder="Book se lyric yahan paste karo.\nSubtitle ki har line alag banani ho to lyric ko alag-alag line mein rakho.")
-        near = gr.Textbox(label="Approx time (optional)", placeholder="jaise 1:08:53, agar pata ho to likho",
-                          info="Time diya to sirf uske aas-paas (±2 min) dhoondhega.")
-        search_btn = gr.Button("🔍  Dhundho", variant="primary", size="lg")
-        result = gr.Markdown(elem_classes="banner")
+    with gr.Tabs():
+        # ======================= TAB 1: lyric dhundho
+        with gr.Tab("🔍 Lyric dhundho"):
 
-    # ---- 2
-    with gr.Column(elem_classes="card"):
-        gr.Markdown("#### 2 · Sun ke check karo")
-        player = gr.Audio(label="Clip", type="filepath", interactive=False)
-        with gr.Row(elem_classes="search-row"):
-            info = gr.Markdown(scale=3)
-            replay_btn = gr.Button("▶ Sunao", size="sm", scale=1, min_width=90)
-        with gr.Row(elem_classes="nudge-row"):
-            with gr.Column(scale=1, min_width=250):
+            with gr.Column(elem_classes="card"):
+                gr.Markdown('#### <span class="step">1</span> Part chuno aur lyric daalo')
+                part = gr.Dropdown(choices=parts, value=parts[0] if parts else None, label="Part")
+                lyric = gr.Textbox(
+                    lines=4, label="Lyric",
+                    placeholder="Lyric yahan paste karo.\nSubtitle ki har line alag banani ho to lyric alag-alag line mein likho.")
+                near = gr.Textbox(label="Time pata hai? (zaroori nahi)",
+                                  placeholder="jaise 1:08:53",
+                                  info="Time likhoge to sirf uske aas-paas (±2 min) dhoondhega. Lyric na mile to ye try karo.")
+                search_btn = gr.Button("🔍  Dhundho", variant="primary", size="lg")
+                result = gr.Markdown(elem_classes="banner")
+
+            with gr.Column(elem_classes="card"):
+                gr.Markdown('#### <span class="step">2</span> Sun ke check karo')
+                player = gr.Audio(label="Clip", type="filepath", interactive=False)
+                with gr.Row(elem_classes="search-row"):
+                    info = gr.Markdown(scale=3)
+                    replay_btn = gr.Button("▶ Dobara sunao", size="sm", scale=1, min_width=110)
+                gr.Markdown("Clip kam ya zyada kat gayi ho to Start / End ko ±0.5 sec se badlo. Clip apne aap dobara banegi.",
+                            elem_classes="hint")
                 with gr.Row(elem_classes="nudge-row"):
-                    s_minus = gr.Button("−0.5", size="sm", min_width=50)
-                    start = gr.Number(label="Start (sec)", precision=1, min_width=90)
-                    s_plus = gr.Button("+0.5", size="sm", min_width=50)
-            with gr.Column(scale=1, min_width=250):
-                with gr.Row(elem_classes="nudge-row"):
-                    e_minus = gr.Button("−0.5", size="sm", min_width=50)
-                    end = gr.Number(label="End (sec)", precision=1, min_width=90)
-                    e_plus = gr.Button("+0.5", size="sm", min_width=50)
-        gr.Markdown("Start/End ko ±0.5 sec se badlo, clip apne aap dobara ban jayega.", elem_classes="hint")
+                    with gr.Column(scale=1, min_width=250):
+                        with gr.Row(elem_classes="nudge-row"):
+                            s_minus = gr.Button("−0.5", size="sm", min_width=50)
+                            start = gr.Number(label="Start (sec)", precision=1, min_width=90)
+                            s_plus = gr.Button("+0.5", size="sm", min_width=50)
+                    with gr.Column(scale=1, min_width=250):
+                        with gr.Row(elem_classes="nudge-row"):
+                            e_minus = gr.Button("−0.5", size="sm", min_width=50)
+                            end = gr.Number(label="End (sec)", precision=1, min_width=90)
+                            e_plus = gr.Button("+0.5", size="sm", min_width=50)
 
-    # ---- 3
-    with gr.Column(elem_classes="card"):
-        gr.Markdown("#### 3 · Save karo")
-        with gr.Row(elem_classes="save-row"):
-            name = gr.Textbox(label="File ka naam (khaali chhodo to apne aap ban jayega)", scale=3, min_width=200)
-            save_btn = gr.Button("💾  Clip + SRT save karo", variant="primary", scale=2, min_width=160)
-        saved = gr.Markdown(elem_classes="banner")
+            with gr.Column(elem_classes="card"):
+                gr.Markdown('#### <span class="step">3</span> Save karo')
+                with gr.Row(elem_classes="save-row"):
+                    name = gr.Textbox(label="File ka naam (khaali chhodo to apne aap ban jayega)", scale=3, min_width=200)
+                    save_btn = gr.Button("💾  Clip + SRT save karo", variant="primary", scale=2, min_width=170)
+                saved = gr.Markdown(elem_classes="banner")
 
-    with gr.Accordion("📝 Subtitles (SRT) dekho / edit karo", open=False):
-        srt_box = gr.Textbox(lines=12, label="SRT", interactive=True)
-        srt_info = gr.Markdown(elem_classes="hint")
-        srt_btn = gr.Button("SRT dobara banao", size="sm")
-    with gr.Accordion("⚙️ Settings", open=False):
-        lead_in = gr.Slider(0, 5, value=2, step=0.5, label="Gaane se pehle kitna extra (sec)")
-        tail = gr.Slider(0, 5, value=1, step=0.5, label="Gaane ke baad kitna extra (sec)")
+            with gr.Accordion("📝 Subtitles (SRT) dekho / edit karo", open=False):
+                srt_box = gr.Textbox(lines=12, label="SRT", interactive=True)
+                srt_info = gr.Markdown(elem_classes="hint")
+                srt_btn = gr.Button("SRT dobara banao", size="sm")
+            with gr.Accordion("⚙️ Settings", open=False):
+                lead_in = gr.Slider(0, 5, value=2, step=0.5, label="Gaane se pehle kitna extra (sec)")
+                tail = gr.Slider(0, 5, value=1, step=0.5, label="Gaane ke baad kitna extra (sec)")
+
+        # ======================= TAB 2: naya part
+        with gr.Tab("➕ Naya part add karo"):
+            with gr.Column(elem_classes="card"):
+                gr.Markdown('#### <span class="step">1</span> Naye part ki mp3 chuno')
+                gr.Markdown("File ka naam hi part ka naam banega (jaise `Part 5.mp3` se **Part 5**).",
+                            elem_classes="hint")
+                new_file = gr.File(label="Part ki mp3", file_types=[".mp3", ".wav", ".m4a", ".flac"],
+                                   type="filepath")
+            with gr.Column(elem_classes="card"):
+                gr.Markdown('#### <span class="step">2</span> Index banao')
+                gr.Markdown("GPU pe kai minute lagte hain. Tab band mat karna.", elem_classes="hint")
+                add_btn = gr.Button("➕  Part add karo aur index banao", variant="primary", size="lg")
+                add_log = gr.Textbox(label="Progress", lines=8, interactive=False)
 
     # ---- wiring
     search_btn.click(do_search, [part, lyric, lead_in, tail, near],
@@ -294,6 +400,11 @@ with gr.Blocks(title="Ramayan Lyric Finder", **({} if _css_in_launch else _style
                               (e_minus, end, -0.5), (e_plus, end, 0.5)):
         btn.click(lambda v, d=delta: nudge(v, d), field, field
                   ).then(do_preview, [part, start, end], [player, info])
+    add_btn.click(do_add_part, [new_file], [add_log, part])
 
 if __name__ == "__main__":
+    try:
+        demo.queue()
+    except Exception:
+        pass
     demo.launch(inbrowser=True, **(_style if _css_in_launch else {}))
